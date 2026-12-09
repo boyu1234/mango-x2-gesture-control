@@ -20,28 +20,30 @@ from machine import Pin, PWM, UART
 import time
 
 # ==================== 使用者可調硬體設定區 ====================
-# 1. BLE 序列埠設定（Mango X2 BT/BLE 擴充座預設為 UART0: TX=GP0, RX=GP1）
+# 1. BLE 序列埠設定（已實測驗證：X2-Lite BT1 為 UART0 TX=GP0, RX=GP1, 115200bps）
 UART_ID = 0
 UART_TX_PIN = 0
 UART_RX_PIN = 1
-UART_BAUDRATE = 9600   # 若手機連上但收不到訊號，請改試 115200 或 38400
+UART_BAUDRATE = 115200
 
-# 2. 馬達驅動腳位（Mango X2 板載 DRV8833 固定為 GP8~GP11）
-LEFT_IN1_PIN = 8
-LEFT_IN2_PIN = 9
-RIGHT_IN1_PIN = 10
-RIGHT_IN2_PIN = 11
+# 2. 馬達驅動腳位（已從 X2-Lite 原廠 board 模組讀取：M1=GP12/13, M2=GP11/10）
+LEFT_IN1_PIN = 12
+LEFT_IN2_PIN = 13
+RIGHT_IN1_PIN = 11
+RIGHT_IN2_PIN = 10
 PWM_FREQ = 1000        # Hz
 
-# 3. 方向校正（用網頁「手動測試鍵」測完後，如果左右相反或輪子倒轉就改這裡）
-SWAP_LEFT_RIGHT = False  # 若左旋變成右旋，改為 True
+# 3. 方向校正（已依實測調整：3指=左旋、4指=右旋）
+SWAP_LEFT_RIGHT = True   # 交換左右輪通道，修正左旋／右旋方向
 INVERT_LEFT = False      # 若前進時左輪倒轉，改為 True
 INVERT_RIGHT = False     # 若前進時右輪倒轉，改為 True
 
 # 4. 速度設定（PWM 佔空比 0 ~ 100）
-SPEED_SLOW = 48          # 慢速檔（若輪子推不動，可調高到 55~60）
-SPEED_FAST = 82          # 快速檔（最高 100）
-TURN_SCALE = 0.85        # 原地旋轉速度比例（略低一點比較好控制）
+SPEED_SLOW = 62          # 慢速直行
+SPEED_FAST = 98          # 快速直行（近全速）
+TURN_SPEED_SLOW = 42     # 慢速原地旋轉（精準微調用）
+TURN_SPEED_FAST = 54     # 快速原地旋轉（平順好控、不易轉過頭）
+BRAKE_MS = 120           # 停車時 DRV8833 主動電磁煞車時間（消除慣性滑行）
 
 # 5. 安全逾時防暴衝（毫秒）：超過此時間未收到手機心跳指令即自動停車
 WATCHDOG_MS = 500
@@ -89,7 +91,14 @@ class DualMotorDRV8833:
         self._drive_channel(self.left_in1, self.left_in2, left_pct)
         self._drive_channel(self.right_in1, self.right_in2, right_pct)
 
-    def stop(self):
+    def stop(self, active_brake=False):
+        if active_brake and BRAKE_MS > 0:
+            # DRV8833 Slow-Decay Active Brake: IN1=HIGH, IN2=HIGH 消除轉向慣性
+            self.left_in1.duty_u16(65535)
+            self.left_in2.duty_u16(65535)
+            self.right_in1.duty_u16(65535)
+            self.right_in2.duty_u16(65535)
+            time.sleep_ms(BRAKE_MS)
         self._drive_channel(self.left_in1, self.left_in2, 0)
         self._drive_channel(self.right_in1, self.right_in2, 0)
 
@@ -116,11 +125,11 @@ def parse_command(raw_line):
 
 def apply_motion(motors, action, speed_level):
     if action == "S":
-        motors.stop()
+        motors.stop(active_brake=True)
         return
 
     base = SPEED_FAST if speed_level == 2 else SPEED_SLOW
-    turn = base * TURN_SCALE
+    turn = TURN_SPEED_FAST if speed_level == 2 else TURN_SPEED_SLOW
 
     if action == "F":
         motors.set_speeds(base, base)
@@ -133,7 +142,7 @@ def apply_motion(motors, action, speed_level):
         # 原地右旋：左輪前進、右輪後退
         motors.set_speeds(turn, -turn)
     else:
-        motors.stop()
+        motors.stop(active_brake=True)
 
 
 def main():
