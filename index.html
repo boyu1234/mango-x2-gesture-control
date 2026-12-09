@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Mango X2 手勢遙控</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Top Status Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot" id="bleDot"></span>
+        <div>
+          <h1>Mango X2 手勢遙控</h1>
+          <p class="subtitle" id="bleStatusText">未連線藍牙</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="btnBleConnect" class="btn btn-primary btn-sm">連接藍牙</button>
+        <button id="btnDebugToggle" class="btn btn-ghost btn-sm" aria-expanded="false">偵錯</button>
+      </div>
+    </header>
+
+    <!-- Camera & HUD Stage -->
+    <main class="stage-wrap">
+      <div class="stage" id="cameraStage">
+        <video id="webcam" autoplay playsinline muted></video>
+        <canvas id="overlay"></canvas>
+
+        <!-- HUD Top Left: Command & Speed -->
+        <div class="hud-top-left">
+          <div class="badge badge-cmd" id="hudCmd">待機中</div>
+          <div class="badge badge-speed" id="hudSpeed">慢速 (1)</div>
+        </div>
+
+        <!-- HUD Top Right: FPS & Fingers -->
+        <div class="hud-top-right">
+          <div class="badge badge-meta" id="hudFingers">手指: -</div>
+          <div class="badge badge-meta" id="hudFps">FPS: -</div>
+        </div>
+
+        <!-- Speed Toggle Hold Progress -->
+        <div class="hold-bar-wrap" id="holdBarWrap" hidden>
+          <div class="hold-bar-label">🖐️ 維持 5 指切換速度中…</div>
+          <div class="hold-bar-track">
+            <div class="hold-bar-fill" id="holdBarFill"></div>
+          </div>
+        </div>
+
+        <!-- Camera Placeholder Overlay -->
+        <div class="camera-placeholder" id="cameraPlaceholder">
+          <div class="placeholder-inner">
+            <div class="placeholder-icon">📷</div>
+            <p id="cameraHint">點擊下方「啟動相機」開始手勢控制</p>
+            <p class="small-note">建議使用 iOS 免費 <strong>Bluefy</strong> 瀏覽器開啟本頁（HTTPS）</p>
+          </div>
+        </div>
+
+        <!-- Emergency Stop Lock Banner -->
+        <div class="estop-banner" id="estopBanner" hidden>
+          ⛔ 緊急停止鎖定中（點擊下方「解除急停」恢復）
+        </div>
+      </div>
+
+      <!-- Compact Gesture Legend -->
+      <section class="legend" aria-label="手勢對照表">
+        <div class="legend-item" data-cmd="S"><span>✊ 0</span><small>停止</small></div>
+        <div class="legend-item" data-cmd="F"><span>☝️ 1</span><small>前進</small></div>
+        <div class="legend-item" data-cmd="B"><span>✌️ 2</span><small>後退</small></div>
+        <div class="legend-item" data-cmd="L"><span>🤟 3</span><small>左旋</small></div>
+        <div class="legend-item" data-cmd="R"><span>🖐️ 4</span><small>右旋</small></div>
+        <div class="legend-item" data-cmd="SPEED"><span>🖐️ 5</span><small>0.6s 切速</small></div>
+      </section>
+
+      <!-- Thumb-friendly Primary Controls -->
+      <section class="controls">
+        <div class="control-row">
+          <button id="btnCameraToggle" class="btn btn-accent">啟動相機</button>
+          <button id="btnFlipCamera" class="btn btn-secondary" disabled>切換鏡頭</button>
+          <button id="btnSpeedToggle" class="btn btn-secondary">速度: 慢速</button>
+        </div>
+        <div class="control-row">
+          <button id="btnEstop" class="btn btn-danger btn-estop">⛔ 緊急停止</button>
+        </div>
+      </section>
+
+      <!-- Collapsible Manual Test & BLE Debug Panel -->
+      <section class="debug-panel" id="debugPanel" hidden>
+        <div class="card">
+          <div class="card-header">
+            <h2>手動遙控測試（免開相機測馬達）</h2>
+            <span class="chip" id="lastTxChip">TX: -</span>
+          </div>
+          <p class="card-desc">按住方向鍵會持續發送指令，放開即送停止；適合先驗證藍牙與左右輪方向。</p>
+          <div class="dpad">
+            <div></div>
+            <button class="dpad-btn" data-manual="F">▲ 前進</button>
+            <div></div>
+            <button class="dpad-btn" data-manual="L">↺ 左旋</button>
+            <button class="dpad-btn dpad-stop" data-manual="S">■ 停止</button>
+            <button class="dpad-btn" data-manual="R">↻ 右旋</button>
+            <div></div>
+            <button class="dpad-btn" data-manual="B">▼ 後退</button>
+            <div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>畫面與辨識選項</h2>
+          </div>
+          <div class="toggle-row">
+            <label for="chkSkeleton">顯示手部骨架（關閉可提升 Bluefy FPS）</label>
+            <input type="checkbox" id="chkSkeleton" checked />
+          </div>
+          <div class="toggle-row">
+            <label for="selResolution">相機解析度</label>
+            <select id="selResolution">
+              <option value="320x240">320 × 240（最流暢）</option>
+              <option value="480x360" selected>480 × 360（平衡推薦）</option>
+              <option value="640x480">640 × 480（高畫質）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>BLE 偵錯與 UUID 自動探測</h2>
+            <button id="btnClearLog" class="btn btn-ghost btn-xs">清除日誌</button>
+          </div>
+          <div class="field-row">
+            <label for="inpCustomService">自訂 Service UUID（選填，自動探測不到時填入）</label>
+            <input type="text" id="inpCustomService" placeholder="例：0000ffe0-0000-1000-8000-00805f9b34fb" />
+          </div>
+          <div class="field-row">
+            <label for="selCharacteristic">寫入通道（Characteristic）</label>
+            <select id="selCharacteristic" disabled>
+              <option value="">尚未連線藍牙</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label>已偵測到的 GATT Services / Characteristics</label>
+            <div class="gatt-list" id="gattList">連線後將自動列出所有可用的 UUID…</div>
+          </div>
+          <div class="field-row">
+            <label>通訊日誌（含車端回傳訊息）</label>
+            <pre class="log-box" id="logBox"></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
