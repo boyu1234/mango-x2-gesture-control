@@ -14,9 +14,11 @@ Mango X2 Starter - BLE 手勢遙控車體端程式 (MicroPython / RP2040)
   L1 / L2 : 慢速 / 快速 原地左旋
   R1 / R2 : 慢速 / 快速 原地右旋
   S0      : 立即停止
+  T<數值> : 直行偏移校正 (-30 ~ +30，正值往右修／改善偏左，負值往左修／改善偏右)
 """
 
 from machine import Pin, PWM, UART
+import json
 import time
 
 # ==================== 使用者可調硬體設定區 ====================
@@ -50,6 +52,10 @@ WATCHDOG_MS = 500
 
 # 6. 除錯回傳：收到新指令時印出到 Thonny 並透過 BLE 回傳確認訊息
 ECHO_DEBUG = True
+
+# 7. 直行校正記憶檔與範圍（正值略降右輪轉速以修正偏左；負值略降左輪轉速以修正偏右）
+TRIM_CONFIG_PATH = "/trim_config.json"
+TRIM_LIMIT = 30
 # ============================================================
 
 
@@ -103,13 +109,42 @@ class DualMotorDRV8833:
         self._drive_channel(self.right_in1, self.right_in2, 0)
 
 
+def clamp_trim(val):
+    return max(-TRIM_LIMIT, min(TRIM_LIMIT, int(val)))
+
+
+def load_trim():
+    try:
+        with open(TRIM_CONFIG_PATH, "r") as f:
+            data = json.load(f)
+            return clamp_trim(data.get("trim", 0))
+    except Exception:
+        return 0
+
+
+def save_trim(val):
+    try:
+        with open(TRIM_CONFIG_PATH, "w") as f:
+            json.dump({"trim": clamp_trim(val)}, f)
+    except Exception as e:
+        if ECHO_DEBUG:
+            print("[TRIM] 儲存失敗:", e)
+
+
 def parse_command(raw_line):
-    """解析單行指令，回傳 (action, speed_level) 或 None。"""
+    """解析單行指令，回傳 (action, value) 或 None。"""
     text = raw_line.strip().upper()
     if not text:
         return None
 
     action = text[0]
+    if action == "T":
+        try:
+            val = clamp_trim(int(text[1:]))
+            return ("T", val)
+        except Exception:
+            return None
+
     if action not in ("F", "B", "L", "R", "S"):
         return None
 
@@ -123,7 +158,7 @@ def parse_command(raw_line):
     return (action, speed_level)
 
 
-def apply_motion(motors, action, speed_level):
+def apply_motion(motors, action, speed_level, straight_trim=0):
     if action == "S":
         motors.stop(active_brake=True)
         return
@@ -131,10 +166,20 @@ def apply_motion(motors, action, speed_level):
     base = SPEED_FAST if speed_level == 2 else SPEED_SLOW
     turn = TURN_SPEED_FAST if speed_level == 2 else TURN_SPEED_SLOW
 
+    # 依直行偏移校正計算左右輪輸出：
+    # straight_trim > 0（改善偏左）-> 略降右輪轉速，把車頭拉向右側
+    # straight_trim < 0（改善偏右）-> 略降左輪轉速，把車頭拉向左側
+    left_base = base
+    right_base = base
+    if straight_trim > 0:
+        right_base = base * (100.0 - straight_trim) / 100.0
+    elif straight_trim < 0:
+        left_base = base * (100.0 + straight_trim) / 100.0
+
     if action == "F":
-        motors.set_speeds(base, base)
+        motors.set_speeds(left_base, right_base)
     elif action == "B":
-        motors.set_speeds(-base, -base)
+        motors.set_speeds(-left_base, -right_base)
     elif action == "L":
         # 原地左旋：左輪後退、右輪前進
         motors.set_speeds(-turn, turn)
@@ -158,9 +203,10 @@ def main():
         rx=Pin(UART_RX_PIN),
     )
 
+    straight_trim = load_trim()
     print(
-        "[BOOT] Mango X2 手勢遙控已啟動 | UART{} (TX=GP{}, RX=GP{}, {}bps) | Watchdog={}ms".format(
-            UART_ID, UART_TX_PIN, UART_RX_PIN, UART_BAUDRATE, WATCHDOG_MS
+        "[BOOT] Mango X2 手勢遙控已啟動 | UART{} (TX=GP{}, RX=GP{}, {}bps) | Watchdog={}ms | Trim={}%".format(
+            UART_ID, UART_TX_PIN, UART_RX_PIN, UART_BAUDRATE, WATCHDOG_MS, straight_trim
         )
     )
 
@@ -186,9 +232,27 @@ def main():
                                 parsed = parse_command(line)
                                 if parsed is not None:
                                     last_cmd_ms = time.ticks_ms()
-                                    if parsed != current_state:
+                                    if parsed[0] == "T":
+                                        new_trim = parsed[1]
+                                        if new_trim != straight_trim:
+                                            straight_trim = new_trim
+                                            save_trim(straight_trim)
+                                            if current_state[0] in ("F", "B"):
+                                                apply_motion(
+                                                    motors,
+                                                    current_state[0],
+                                                    current_state[1],
+                                                    straight_trim,
+                                                )
+                                        msg = "OK T{}".format(straight_trim)
+                                        if ECHO_DEBUG:
+                                            print("[TRIM]", msg)
+                                            uart.write(msg + "\n")
+                                    elif parsed != current_state:
                                         current_state = parsed
-                                        apply_motion(motors, parsed[0], parsed[1])
+                                        apply_motion(
+                                            motors, parsed[0], parsed[1], straight_trim
+                                        )
                                         msg = "OK {}{}".format(parsed[0], parsed[1])
                                         if ECHO_DEBUG:
                                             print("[CMD]", msg)
@@ -203,7 +267,7 @@ def main():
             # 2. Watchdog 防暴衝檢查
             now = time.ticks_ms()
             if current_state[0] != "S" and time.ticks_diff(now, last_cmd_ms) > WATCHDOG_MS:
-                motors.stop()
+                motors.stop(active_brake=True)
                 current_state = ("S", 0)
                 if ECHO_DEBUG:
                     print("[WATCHDOG] 超過 {}ms 未收到指令 -> 自動停車".format(WATCHDOG_MS))
