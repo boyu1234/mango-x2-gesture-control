@@ -53,9 +53,9 @@ WATCHDOG_MS = 500
 # 6. 除錯回傳：收到新指令時印出到 Thonny 並透過 BLE 回傳確認訊息
 ECHO_DEBUG = True
 
-# 7. 直行校正記憶檔與範圍（正值略降右輪轉速以修正偏左；負值略降左輪轉速以修正偏右）
+# 7. 直行校正記憶檔與範圍（正值直接降低右輪 PWM 以修正偏左；負值直接降低左輪 PWM 以修正偏右）
 TRIM_CONFIG_PATH = "/trim_config.json"
-TRIM_LIMIT = 30
+TRIM_LIMIT = 60
 # ============================================================
 
 
@@ -166,15 +166,15 @@ def apply_motion(motors, action, speed_level, straight_trim=0):
     base = SPEED_FAST if speed_level == 2 else SPEED_SLOW
     turn = TURN_SPEED_FAST if speed_level == 2 else TURN_SPEED_SLOW
 
-    # 依直行偏移校正計算左右輪輸出：
-    # straight_trim > 0（改善偏左）-> 略降右輪轉速，把車頭拉向右側
-    # straight_trim < 0（改善偏右）-> 略降左輪轉速，把車頭拉向左側
+    # 依直行偏移校正計算左右輪 PWM 輸出：
+    # straight_trim > 0（改善偏左）-> 直接降低右輪 PWM，把車頭拉向右側
+    # straight_trim < 0（改善偏右）-> 直接降低左輪 PWM，把車頭拉向左側
     left_base = base
     right_base = base
     if straight_trim > 0:
-        right_base = base * (100.0 - straight_trim) / 100.0
+        right_base = max(0.0, base - straight_trim)
     elif straight_trim < 0:
-        left_base = base * (100.0 + straight_trim) / 100.0
+        left_base = max(0.0, base + straight_trim)
 
     if action == "F":
         motors.set_speeds(left_base, right_base)
