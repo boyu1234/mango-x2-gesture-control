@@ -70,6 +70,11 @@ const el = {
   btnFlipCamera: document.getElementById("btnFlipCamera"),
   btnSpeedToggle: document.getElementById("btnSpeedToggle"),
   btnEstop: document.getElementById("btnEstop"),
+  trimBadge: document.getElementById("trimBadge"),
+  rngTrim: document.getElementById("rngTrim"),
+  btnTrimReset: document.getElementById("btnTrimReset"),
+  btnTrimTest: document.getElementById("btnTrimTest"),
+  trimDeltaButtons: Array.from(document.querySelectorAll("[data-trim-delta]")),
   debugPanel: document.getElementById("debugPanel"),
   lastTxChip: document.getElementById("lastTxChip"),
   chkSkeleton: document.getElementById("chkSkeleton"),
@@ -95,6 +100,7 @@ const state = {
   bleConnected: false,
   isWriting: false,
   pendingPayload: null,
+  pendingTrimPayload: null,
   lastTxText: "-",
 
   // Camera & MediaPipe
@@ -110,6 +116,8 @@ const state = {
 
   // Control State Machine
   speedLevel: 1, // 1 = Slow, 2 = Fast
+  straightTrim: 0, // -30 (left) .. +30 (right; fixes drifting left)
+  trimTestTimer: null,
   estopLocked: false,
   manualCmd: null, // Overrides gesture when holding manual dpad button
   activeCmd: "S",  // S | F | B | L | R
@@ -119,10 +127,14 @@ const state = {
   speedCooldownUntil: 0,
 };
 
-// Restore saved custom service UUID if any
+// Restore saved custom service UUID and straight trim if any
 try {
   const savedSvc = localStorage.getItem("mango_custom_service_uuid");
   if (savedSvc) el.inpCustomService.value = savedSvc;
+  const savedTrim = Number(localStorage.getItem("mango_straight_trim"));
+  if (!Number.isNaN(savedTrim)) {
+    state.straightTrim = Math.max(-30, Math.min(30, Math.round(savedTrim)));
+  }
 } catch (_) {
   // Ignore storage restrictions
 }
@@ -417,7 +429,8 @@ async function connectBLE() {
 
     state.bleConnected = true;
     updateBleUI("connected", device.name || "已連線 Mango BLE");
-    log("BLE 連線完成，開始發送安全心跳（150ms）");
+    log("BLE 連線完成，開始同步直行校正並發送安全心跳（150ms）");
+    syncTrimToCar();
     sendCurrentCommandNow();
   } catch (err) {
     log(`BLE 連線取消或失敗：${err.message || err}`);
@@ -533,10 +546,12 @@ function populateCharacteristicDropdown() {
 }
 
 function onBleDisconnected() {
+  stopTrimTest();
   state.bleConnected = false;
   state.activeChar = null;
   state.isWriting = false;
   state.pendingPayload = null;
+  state.pendingTrimPayload = null;
   el.selCharacteristic.disabled = true;
   updateBleUI("disconnected", "藍牙已中斷（車端將自動急停）");
   log("BLE 已斷線");
@@ -544,12 +559,16 @@ function onBleDisconnected() {
 
 const textEncoder = new TextEncoder();
 
-async function queueBleWrite(payload) {
+async function queueBleWrite(payload, isTrim = false) {
   if (!state.bleConnected || !state.activeChar) return;
 
   if (state.isWriting) {
-    // Keep only the latest command to avoid stale backlog
-    state.pendingPayload = payload;
+    if (isTrim) {
+      state.pendingTrimPayload = payload;
+    } else {
+      // Keep only the latest motion command to avoid stale backlog
+      state.pendingPayload = payload;
+    }
     return;
   }
 
@@ -575,8 +594,14 @@ async function queueBleWrite(payload) {
         el.lastTxChip.textContent = `TX: ${clean}`;
       }
 
-      current = state.pendingPayload;
-      state.pendingPayload = null;
+      // Always flush pending trim command before next motion heartbeat
+      if (state.pendingTrimPayload) {
+        current = state.pendingTrimPayload;
+        state.pendingTrimPayload = null;
+      } else {
+        current = state.pendingPayload;
+        state.pendingPayload = null;
+      }
     }
   } catch (err) {
     log(`BLE 寫入失敗：${err.message || err}`);
@@ -587,7 +612,84 @@ async function queueBleWrite(payload) {
 
 function sendCurrentCommandNow() {
   const payload = getEffectivePayload();
-  queueBleWrite(payload);
+  queueBleWrite(payload, false);
+}
+
+// ==================== Straight-Line Trim Calibration ====================
+function updateTrimUI() {
+  const v = state.straightTrim;
+  el.rngTrim.value = String(v);
+  if (v === 0) {
+    el.trimBadge.textContent = "置中 0%";
+  } else if (v > 0) {
+    el.trimBadge.textContent = `往右修 +${v}%`;
+  } else {
+    el.trimBadge.textContent = `往左修 ${v}%`;
+  }
+}
+
+function syncTrimToCar() {
+  if (!state.bleConnected) return;
+  const cmd = `T${state.straightTrim}\n`;
+  queueBleWrite(cmd, true);
+}
+
+function setStraightTrim(nextVal, logChange = true) {
+  const clamped = Math.max(-30, Math.min(30, Math.round(nextVal)));
+  if (clamped === state.straightTrim) {
+    updateTrimUI();
+    return;
+  }
+  state.straightTrim = clamped;
+  try {
+    localStorage.setItem("mango_straight_trim", String(clamped));
+  } catch (_) {
+    // Ignore storage restrictions
+  }
+  updateTrimUI();
+  syncTrimToCar();
+  if (logChange) {
+    log(`直行校正更新為：${clamped > 0 ? `+${clamped}%（往右修）` : clamped < 0 ? `${clamped}%（往左修）` : "0%（置中）"}`);
+  }
+}
+
+function stopTrimTest() {
+  if (state.trimTestTimer) {
+    clearTimeout(state.trimTestTimer);
+    state.trimTestTimer = null;
+  }
+  el.btnTrimTest.textContent = "▶ 測試直行 1.5 秒（驗證是否走直）";
+  if (state.manualCmd === "F") {
+    state.manualCmd = null;
+    setActiveCmd("S", true);
+    updateControlHUD();
+    sendCurrentCommandNow();
+  }
+}
+
+function startTrimTest() {
+  if (state.estopLocked) {
+    alert("目前處於緊急停止鎖定狀態，請先解除急停再測試。");
+    return;
+  }
+  if (!state.bleConnected) {
+    alert("請先點右上角「連接藍牙」連上 Mango X2！");
+    return;
+  }
+  if (state.trimTestTimer) {
+    stopTrimTest();
+    return;
+  }
+  syncTrimToCar();
+  state.manualCmd = "F";
+  el.btnTrimTest.textContent = "■ 測試中…（點擊立刻停止）";
+  updateControlHUD();
+  sendCurrentCommandNow();
+  log(`開始直行校正測試 1.5 秒（速度檔 ${state.speedLevel}，校正 ${state.straightTrim}%）`);
+  state.trimTestTimer = setTimeout(() => {
+    stopTrimTest();
+    log("直行校正測試結束，已自動煞停");
+  }, 1500);
 }
 
 // Heartbeat timer keeps Mango X2's 500ms watchdog alive
@@ -836,6 +938,7 @@ el.btnSpeedToggle.addEventListener("click", () => {
 el.btnEstop.addEventListener("click", () => {
   state.estopLocked = !state.estopLocked;
   if (state.estopLocked) {
+    stopTrimTest();
     state.manualCmd = null;
     state.activeCmd = "S";
     log("⛔ 已觸發緊急停止鎖定");
@@ -845,6 +948,29 @@ el.btnEstop.addEventListener("click", () => {
   updateControlHUD();
   sendCurrentCommandNow();
 });
+
+// Straight-line trim calibration controls
+el.rngTrim.addEventListener("input", () => {
+  setStraightTrim(Number(el.rngTrim.value), false);
+});
+
+el.rngTrim.addEventListener("change", () => {
+  const v = state.straightTrim;
+  log(`直行校正已設為：${v > 0 ? `+${v}%（往右修）` : v < 0 ? `${v}%（往左修）` : "0%（置中）"}`);
+});
+
+for (const btn of el.trimDeltaButtons) {
+  btn.addEventListener("click", () => {
+    const delta = Number(btn.dataset.trimDelta || 0);
+    setStraightTrim(state.straightTrim + delta, true);
+  });
+}
+
+el.btnTrimReset.addEventListener("click", () => {
+  setStraightTrim(0, true);
+});
+
+el.btnTrimTest.addEventListener("click", startTrimTest);
 
 el.selResolution.addEventListener("change", () => {
   if (state.cameraRunning) {
@@ -897,6 +1023,7 @@ for (const btn of el.dpadButtons) {
 // Stop car immediately if page goes into background
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
+    stopTrimTest();
     state.manualCmd = null;
     setActiveCmd("S", true);
     sendCurrentCommandNow();
@@ -904,5 +1031,6 @@ document.addEventListener("visibilitychange", () => {
 });
 
 // Initial UI state
+updateTrimUI();
 updateControlHUD();
 log("網頁已就緒。請先點右上角「連接藍牙」，或點「偵錯」使用手動鍵測試馬達。");

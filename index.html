@@ -86,6 +86,30 @@
         </div>
       </section>
 
+      <!-- Straight-Line Trim Calibration Card -->
+      <section class="card trim-card" aria-label="直行偏移校正">
+        <div class="card-header">
+          <h2>🧭 直行偏移校正</h2>
+          <span class="chip chip-trim" id="trimBadge">置中 0%</span>
+        </div>
+        <p class="card-desc">在地板直行若<strong>偏左</strong>請往右（＋）調；<strong>偏右</strong>請往左（－）調，設定會自動儲存在手機與車上。</p>
+        <div class="trim-slider-wrap">
+          <div class="trim-scale">
+            <span>◀ 偏右往左調 (-30)</span>
+            <span>偏左往右調 (+30) ▶</span>
+          </div>
+          <input type="range" id="rngTrim" min="-30" max="30" step="1" value="0" />
+        </div>
+        <div class="trim-steps">
+          <button class="btn btn-secondary btn-sm" data-trim-delta="-5">-5</button>
+          <button class="btn btn-secondary btn-sm" data-trim-delta="-1">-1</button>
+          <button class="btn btn-ghost btn-sm" id="btnTrimReset">歸零</button>
+          <button class="btn btn-secondary btn-sm" data-trim-delta="1">+1</button>
+          <button class="btn btn-secondary btn-sm" data-trim-delta="5">+5</button>
+        </div>
+        <button id="btnTrimTest" class="btn btn-primary btn-sm">▶ 測試直行 1.5 秒（驗證是否走直）</button>
+      </section>
+
       <!-- Collapsible Manual Test & BLE Debug Panel -->
       <section class="debug-panel" id="debugPanel" hidden>
         <div class="card">
