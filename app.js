@@ -116,7 +116,7 @@ const state = {
 
   // Control State Machine
   speedLevel: 1, // 1 = Slow, 2 = Fast
-  straightTrim: 0, // -30 (left) .. +30 (right; fixes drifting left)
+  straightTrim: 0, // -60 (left) .. +60 (right; fixes drifting left)
   trimTestTimer: null,
   estopLocked: false,
   manualCmd: null, // Overrides gesture when holding manual dpad button
@@ -133,7 +133,7 @@ try {
   if (savedSvc) el.inpCustomService.value = savedSvc;
   const savedTrim = Number(localStorage.getItem("mango_straight_trim"));
   if (!Number.isNaN(savedTrim)) {
-    state.straightTrim = Math.max(-30, Math.min(30, Math.round(savedTrim)));
+    state.straightTrim = Math.max(-60, Math.min(60, Math.round(savedTrim)));
   }
 } catch (_) {
   // Ignore storage restrictions
@@ -635,7 +635,7 @@ function syncTrimToCar() {
 }
 
 function setStraightTrim(nextVal, logChange = true) {
-  const clamped = Math.max(-30, Math.min(30, Math.round(nextVal)));
+  const clamped = Math.max(-60, Math.min(60, Math.round(nextVal)));
   if (clamped === state.straightTrim) {
     updateTrimUI();
     return;
