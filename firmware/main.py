@@ -41,10 +41,13 @@ INVERT_LEFT = False      # 若前進時左輪倒轉，改為 True
 INVERT_RIGHT = False     # 若前進時右輪倒轉，改為 True
 
 # 4. 速度設定（PWM 佔空比 0 ~ 100）
-SPEED_SLOW = 62          # 慢速直行
-SPEED_FAST = 98          # 快速直行（近全速）
-TURN_SPEED_SLOW = 42     # 慢速原地旋轉（精準微調用）
-TURN_SPEED_FAST = 54     # 快速原地旋轉（平順好控、不易轉過頭）
+SPEED_SLOW = 100         # 直行 100% 滿載全速（已達硬體上限）
+SPEED_FAST = 100         # 直行 100% 滿載全速（已達硬體上限）
+
+# 轉彎採用「脈衝驅動 + 主動煞車」循環，低速不卡死且指向極精準
+# 格式：(推力 PWM%, 推動毫秒, 煞車停頓毫秒)
+TURN_PULSE_SLOW = (48, 42, 22)   # 檔位 1（預設）：順暢且好對準方向
+TURN_PULSE_FAST = (58, 48, 16)   # 檔位 2：較快靈活旋轉
 BRAKE_MS = 120           # 停車時 DRV8833 主動電磁煞車時間（消除慣性滑行）
 
 # 5. 安全逾時防暴衝（毫秒）：超過此時間未收到手機心跳指令即自動停車
@@ -97,13 +100,16 @@ class DualMotorDRV8833:
         self._drive_channel(self.left_in1, self.left_in2, left_pct)
         self._drive_channel(self.right_in1, self.right_in2, right_pct)
 
+    def brake_hold(self):
+        # DRV8833 Slow-Decay Active Brake（不阻塞，供低速脈衝旋轉使用）
+        self.left_in1.duty_u16(65535)
+        self.left_in2.duty_u16(65535)
+        self.right_in1.duty_u16(65535)
+        self.right_in2.duty_u16(65535)
+
     def stop(self, active_brake=False):
         if active_brake and BRAKE_MS > 0:
-            # DRV8833 Slow-Decay Active Brake: IN1=HIGH, IN2=HIGH 消除轉向慣性
-            self.left_in1.duty_u16(65535)
-            self.left_in2.duty_u16(65535)
-            self.right_in1.duty_u16(65535)
-            self.right_in2.duty_u16(65535)
+            self.brake_hold()
             time.sleep_ms(BRAKE_MS)
         self._drive_channel(self.left_in1, self.left_in2, 0)
         self._drive_channel(self.right_in1, self.right_in2, 0)
@@ -164,7 +170,6 @@ def apply_motion(motors, action, speed_level, straight_trim=0):
         return
 
     base = SPEED_FAST if speed_level == 2 else SPEED_SLOW
-    turn = TURN_SPEED_FAST if speed_level == 2 else TURN_SPEED_SLOW
 
     # 依直行偏移校正計算左右輪 PWM 輸出：
     # straight_trim > 0（改善偏左）-> 直接降低右輪 PWM，把車頭拉向右側
@@ -181,13 +186,27 @@ def apply_motion(motors, action, speed_level, straight_trim=0):
     elif action == "B":
         motors.set_speeds(-left_base, -right_base)
     elif action == "L":
-        # 原地左旋：左輪後退、右輪前進
-        motors.set_speeds(-turn, turn)
+        power = TURN_PULSE_FAST[0] if speed_level == 2 else TURN_PULSE_SLOW[0]
+        motors.set_speeds(-power, power)
     elif action == "R":
-        # 原地右旋：左輪前進、右輪後退
-        motors.set_speeds(turn, -turn)
+        power = TURN_PULSE_FAST[0] if speed_level == 2 else TURN_PULSE_SLOW[0]
+        motors.set_speeds(power, -power)
     else:
         motors.stop(active_brake=True)
+
+
+def update_turn_pulse(motors, action, speed_level, cycle_start_ms, now_ms):
+    """非阻塞脈衝＋煞車低速旋轉更新。"""
+    power, on_ms, brake_ms = TURN_PULSE_FAST if speed_level == 2 else TURN_PULSE_SLOW
+    period = on_ms + brake_ms
+    phase = time.ticks_diff(now_ms, cycle_start_ms) % period
+    if phase < on_ms:
+        if action == "L":
+            motors.set_speeds(-power, power)
+        else:
+            motors.set_speeds(power, -power)
+    else:
+        motors.brake_hold()
 
 
 def main():
@@ -213,6 +232,7 @@ def main():
     rx_buf = bytearray()
     current_state = ("S", 0)
     last_cmd_ms = time.ticks_ms()
+    turn_cycle_start_ms = last_cmd_ms
 
     try:
         while True:
@@ -250,6 +270,8 @@ def main():
                                             uart.write(msg + "\n")
                                     elif parsed != current_state:
                                         current_state = parsed
+                                        if parsed[0] in ("L", "R"):
+                                            turn_cycle_start_ms = time.ticks_ms()
                                         apply_motion(
                                             motors, parsed[0], parsed[1], straight_trim
                                         )
@@ -264,8 +286,13 @@ def main():
                                 # 避免鮑率錯誤造成亂碼無限累積
                                 rx_buf = bytearray()
 
-            # 2. Watchdog 防暴衝檢查
+            # 2. 低速脈衝旋轉控制與 Watchdog 防暴衝檢查
             now = time.ticks_ms()
+            if current_state[0] in ("L", "R"):
+                update_turn_pulse(
+                    motors, current_state[0], current_state[1], turn_cycle_start_ms, now
+                )
+
             if current_state[0] != "S" and time.ticks_diff(now, last_cmd_ms) > WATCHDOG_MS:
                 motors.stop(active_brake=True)
                 current_state = ("S", 0)
@@ -273,7 +300,7 @@ def main():
                     print("[WATCHDOG] 超過 {}ms 未收到指令 -> 自動停車".format(WATCHDOG_MS))
                     uart.write("WD STOP\n")
 
-            time.sleep_ms(10)
+            time.sleep_ms(5)
 
     except KeyboardInterrupt:
         print("[EXIT] 手動中斷，停止馬達")
